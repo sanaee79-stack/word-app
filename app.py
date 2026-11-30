@@ -8,6 +8,7 @@ st.set_page_config(page_title="매일 영단어 퀴즈", page_icon="📚", layou
 SCRIPT_URL = st.secrets["APPS_SCRIPT_URL"]
 INTERVALS = {1: 1, 2: 3, 3: 7, 4: 14, 5: 30}
 
+
 def load_words():
     res = requests.get(SCRIPT_URL, timeout=15)
     res.raise_for_status()
@@ -31,12 +32,14 @@ def load_words():
         records.append(item)
     return records
 
+
 def update_cell(row, col, value):
     requests.post(
         SCRIPT_URL,
         json={"row": row, "col": col, "value": value},
-        timeout=15
+        timeout=15,
     ).raise_for_status()
+
 
 if "queue" not in st.session_state:
     all_words = load_words()
