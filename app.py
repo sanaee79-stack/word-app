@@ -1,12 +1,39 @@
-import streamlit as st
-import requests
 import random
 from datetime import date, timedelta
+import requests
+import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(page_title="매일 영단어 퀴즈", page_icon="📚", layout="centered")
 
 SCRIPT_URL = st.secrets["APPS_SCRIPT_URL"]
 INTERVALS = {1: 1, 2: 3, 3: 7, 4: 14, 5: 30}
+
+
+def speak_text(text: str, lang: str = "en-US", rate: float = 0.95):
+    safe_text = (
+        str(text)
+        .replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("\n", " ")
+        .replace("\r", " ")
+    )
+    html = f"""
+    <script>
+    (function() {{
+        if (!('speechSynthesis' in window)) return;
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance('{safe_text}');
+        utter.lang = '{lang}';
+        utter.rate = {rate};
+        const voices = window.speechSynthesis.getVoices();
+        const enVoice = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('en'));
+        if (enVoice) utter.voice = enVoice;
+        window.speechSynthesis.speak(utter);
+    }})();
+    </script>
+    """
+    components.html(html, height=0, width=0)
 
 
 def load_words():
@@ -56,6 +83,7 @@ if "queue" not in st.session_state:
     st.session_state.answered = False
     st.session_state.is_correct = False
     st.session_state.options = []
+    st.session_state.audio_trigger = 0
 
 st.title("📚 매일 중학 영단어")
 
@@ -79,6 +107,17 @@ if not st.session_state.options:
     st.session_state.options = opts
 
 st.markdown(f"## **{current['word']}**")
+
+col_btn1, col_btn2 = st.columns(2)
+with col_btn1:
+    if st.button("🔊 단어 듣기", use_container_width=True):
+        st.session_state.audio_trigger += 1
+        speak_text(current["word"], lang="en-US", rate=0.9)
+with col_btn2:
+    if current.get("example") and st.button("🎧 예문 듣기", use_container_width=True):
+        st.session_state.audio_trigger += 1
+        speak_text(current["example"], lang="en-US", rate=0.95)
+
 if current.get("example"):
     st.info(f"예문: {current['example']}")
 
