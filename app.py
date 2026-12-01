@@ -1,14 +1,18 @@
 import io
 import random
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from gtts import gTTS
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="매일 영단어 퀴즈", page_icon="📚", layout="centered")
+st.set_page_config(page_title="S & M 영단어 퀴즈", page_icon="📚", layout="centered")
 
 SCRIPT_URL = st.secrets["APPS_SCRIPT_URL"]
 INTERVALS = {1: 1, 2: 3, 3: 7, 4: 14, 5: 30}
+SHEET_OPTIONS = {
+    "S (시트1)": "시트1",
+    "M (시트2)": "시트2",
+}
 
 
 @st.cache_data(show_spinner=False)
@@ -20,123 +24,207 @@ def text_to_mp3(text: str, lang: str = "en") -> bytes:
     return buf.read()
 
 
-def load_words():
-    res = requests.get(SCRIPT_URL, timeout=15)
+def load_words(sheet_name: str) -> list[dict]:
+    res = requests.get(SCRIPT_URL, params={"sheet": sheet_name}, timeout=15)
     res.raise_for_status()
     rows = res.json()
+    if not rows:
+        return []
+
+    # Apps Script가 2차원 배열 또는 객체 리스트로 반환하는 경우 모두 대응
+    if isinstance(rows[0], dict):
+        records = []
+        for idx, item in enumerate(rows, start=2):
+            word = str(item.get("word", "")).strip()
+            meaning = str(item.get("meaning", "")).strip()
+            if not word or not meaning:
+                continue
+            records.append({
+                "row_index": int(item.get("row_index") or idx),
+                "word": word,
+                "meaning": meaning,
+                "level": int(item.get("level") or 0),
+                "next_review": str(item.get("next_review") or "").strip()[:10],
+                "wrong_count": int(item.get("wrong_count") or 0),
+            })
+        return records
+
     if len(rows) < 2:
         return []
+
     headers = [str(h).strip() for h in rows[0]]
-    col_idx = {h: idx + 1 for idx, h in enumerate(headers)}
+    col_idx = {h: i + 1 for i, h in enumerate(headers)}
     records = []
-    for r_offset, row in enumerate(rows[1:]):
-        item = {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
-        if not str(item.get("word", "")).strip():
+    for row_num, r in enumerate(rows[1:], start=2):
+        word = str(r[headers.index("word")] if "word" in headers and len(r) > headers.index("word") else "").strip()
+        meaning = str(r[headers.index("meaning")] if "meaning" in headers and len(r) > headers.index("meaning") else "").strip()
+        if not word or not meaning:
             continue
-        item["row_num"] = r_offset + 2
-        item["col_level"] = col_idx.get("level", 4)
-        item["col_next_review"] = col_idx.get("next_review", 5)
-        item["col_wrong_count"] = col_idx.get("wrong_count", 6)
-        item["level"] = int(item["level"]) if str(item.get("level", "")).strip().isdigit() else 0
-        item["wrong_count"] = int(item["wrong_count"]) if str(item.get("wrong_count", "")).strip().isdigit() else 0
-        item["next_review"] = str(item.get("next_review", "")).strip()
-        records.append(item)
+
+        lvl_raw = r[headers.index("level")] if "level" in headers and len(r) > headers.index("level") else 0
+        nr_raw = r[headers.index("next_review")] if "next_review" in headers and len(r) > headers.index("next_review") else ""
+        wc_raw = r[headers.index("wrong_count")] if "wrong_count" in headers and len(r) > headers.index("wrong_count") else 0
+
+        try:
+            level = int(float(lvl_raw)) if str(lvl_raw).strip() != "" else 0
+        except ValueError:
+            level = 0
+
+        try:
+            wrong_count = int(float(wc_raw)) if str(wc_raw).strip() != "" else 0
+        except ValueError:
+            wrong_count = 0
+
+        records.append({
+            "row_index": row_num,
+            "col_level": col_idx.get("level", 3),
+            "col_next_review": col_idx.get("next_review", 4),
+            "col_wrong_count": col_idx.get("wrong_count", 5),
+            "word": word,
+            "meaning": meaning,
+            "level": level,
+            "next_review": str(nr_raw).strip()[:10],
+            "wrong_count": wrong_count,
+        })
     return records
 
 
-def update_cell(row, col, value):
-    requests.post(
-        SCRIPT_URL,
-        json={"row": row, "col": col, "value": value},
-        timeout=15,
-    ).raise_for_status()
+def save_progress(sheet_name: str, record: dict) -> None:
+    payload = {
+        "sheet": sheet_name,
+        "row_index": record["row_index"],
+        "col_level": record.get("col_level", 3),
+        "col_next_review": record.get("col_next_review", 4),
+        "col_wrong_count": record.get("col_wrong_count", 5),
+        "level": record["level"],
+        "next_review": record["next_review"],
+        "wrong_count": record["wrong_count"],
+    }
+    res = requests.post(SCRIPT_URL, json=payload, timeout=15)
+    res.raise_for_status()
 
 
-if "queue" not in st.session_state:
-    all_words = load_words()
-    today_str = date.today().isoformat()
-    review_words = [w for w in all_words if w["next_review"] != "" and w["next_review"] <= today_str]
-    new_words = [w for w in all_words if w["level"] == 0 and w["next_review"] == ""][:5]
-    today_queue = review_words + new_words
-    random.shuffle(today_queue)
+def calc_next_review(new_level: int) -> str:
+    days = INTERVALS.get(new_level, 30 if new_level > 5 else 1)
+    return (date.today() + timedelta(days=days)).strftime("%Y-%m-%d")
 
-    st.session_state.all_words = all_words
-    st.session_state.queue = today_queue
-    st.session_state.total = len(today_queue)
-    st.session_state.done = 0
-    st.session_state.answered = False
-    st.session_state.is_correct = False
+
+st.title("📚 S & M 영어 단어 퀴즈")
+
+selected_label = st.radio("단어장 선택", list(SHEET_OPTIONS.keys()), horizontal=True)
+selected_sheet = SHEET_OPTIONS[selected_label]
+
+if st.session_state.get("current_sheet") != selected_sheet:
+    st.session_state.current_sheet = selected_sheet
+    st.session_state.all_words = None
+    st.session_state.queue = []
+    st.session_state.q_idx = 0
+    st.session_state.submitted = False
+    st.session_state.feedback = None
     st.session_state.options = []
-    st.session_state.audio_bytes = None
+    st.session_state.option_key = None
 
-st.title("📚 매일 중학 영단어")
+if st.session_state.all_words is None:
+    with st.spinner(f"{selected_label} 단어를 불러오는 중..."):
+        try:
+            words = load_words(selected_sheet)
+        except Exception as e:
+            st.error(f"단어장을 불러오지 못했습니다: {e}")
+            st.stop()
 
-if not st.session_state.queue:
-    st.success("🎉 오늘의 영단어 학습을 모두 완료했습니다!")
-    if st.button("새로고침 / 추가 학습하기", use_container_width=True):
-        st.session_state.clear()
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        due_words = [w for w in words if not w["next_review"] or w["next_review"] <= today_str]
+        pool = due_words if due_words else words
+        random.shuffle(pool)
+
+        st.session_state.all_words = words
+        st.session_state.queue = pool[:20]
+        st.session_state.q_idx = 0
+        st.session_state.submitted = False
+        st.session_state.feedback = None
+
+queue = st.session_state.queue
+q_idx = st.session_state.q_idx
+
+if not queue:
+    st.info(f"`{selected_sheet}` 시트에 등록된 단어가 없습니다. 시트에 단어를 입력해 주세요.")
+    st.stop()
+
+if q_idx >= len(queue):
+    st.success(f"🎉 {selected_label} 오늘 퀴즈({len(queue)}문제)를 모두 마쳤습니다!")
+    if st.button("새 랜덤 퀴즈 시작"):
+        st.session_state.all_words = None
         st.rerun()
     st.stop()
 
-st.progress(st.session_state.done / max(st.session_state.total, 1))
-st.caption(f"남은 문제: {len(st.session_state.queue)}개")
+current = queue[q_idx]
+st.progress(q_idx / len(queue), text=f"{selected_label} 진행률: {q_idx + 1} / {len(queue)}")
 
-current = st.session_state.queue[0]
+st.markdown(f"### **{current['word']}**")
+if st.button("🔊 발음 듣기", key=f"tts_{selected_sheet}_{q_idx}_{current['word']}"):
+    audio_bytes = text_to_mp3(current["word"], lang="en")
+    st.audio(audio_bytes, format="audio/mp3")
 
-if not st.session_state.options:
-    other_meanings = list({w["meaning"] for w in st.session_state.all_words if w["meaning"] != current["meaning"] and w["meaning"]})
+option_key = f"{selected_sheet}_{q_idx}_{current['word']}"
+if st.session_state.get("option_key") != option_key:
+    other_meanings = list({
+        w["meaning"] for w in st.session_state.all_words
+        if w["meaning"] != current["meaning"]
+    })
     distractors = random.sample(other_meanings, min(3, len(other_meanings)))
     opts = distractors + [current["meaning"]]
     random.shuffle(opts)
     st.session_state.options = opts
+    st.session_state.option_key = option_key
 
-st.markdown(f"## **{current['word']}**")
+choice = st.radio(
+    "알맞은 뜻을 고르세요",
+    st.session_state.options,
+    index=None,
+    key=f"radio_{option_key}",
+)
 
-col_btn1, col_btn2 = st.columns(2)
-with col_btn1:
-    if st.button("🔊 단어 듣기", use_container_width=True):
-        st.session_state.audio_bytes = text_to_mp3(current["word"], lang="en")
-with col_btn2:
-    if current.get("example") and st.button("🎧 예문 듣기", use_container_width=True):
-        st.session_state.audio_bytes = text_to_mp3(current["example"], lang="en")
+col1, col2 = st.columns(2)
+with col1:
+    check_clicked = st.button(
+        "정답 확인",
+        type="primary",
+        disabled=st.session_state.submitted or choice is None,
+        key=f"check_{option_key}",
+    )
 
-if st.session_state.audio_bytes:
-    st.audio(st.session_state.audio_bytes, format="audio/mp3", autoplay=True)
-
-if current.get("example"):
-    st.info(f"예문: {current['example']}")
-
-if not st.session_state.answered:
-    for opt in st.session_state.options:
-        if st.button(opt, use_container_width=True):
-            st.session_state.answered = True
-            today = date.today()
-            if opt == current["meaning"]:
-                st.session_state.is_correct = True
-                new_level = min(current["level"] + 1, 5)
-                next_date = (today + timedelta(days=INTERVALS[new_level])).isoformat()
-                update_cell(current["row_num"], current["col_level"], new_level)
-                update_cell(current["row_num"], current["col_next_review"], next_date)
-                st.session_state.done += 1
-            else:
-                st.session_state.is_correct = False
-                tomorrow = (today + timedelta(days=1)).isoformat()
-                new_wrong = current["wrong_count"] + 1
-                update_cell(current["row_num"], current["col_level"], 0)
-                update_cell(current["row_num"], current["col_next_review"], tomorrow)
-                update_cell(current["row_num"], current["col_wrong_count"], new_wrong)
-                st.session_state.queue.append(current)
-            st.session_state.audio_bytes = None
-            st.rerun()
-else:
-    if st.session_state.is_correct:
-        st.success(f"⭕ 정답입니다! ({current['meaning']})")
+if check_clicked and choice is not None:
+    st.session_state.submitted = True
+    if choice == current["meaning"]:
+        new_level = current["level"] + 1
+        new_wrong = current["wrong_count"]
+        next_rev = calc_next_review(new_level)
+        st.session_state.feedback = ("success", f"정답입니다! (다음 복습: {next_rev})")
     else:
-        st.error(f"❌ 오답입니다. 정답은 **{current['meaning']}** 입니다. (잠시 후 다시 나와요!)")
+        new_level = 1
+        new_wrong = current["wrong_count"] + 1
+        next_rev = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
+        st.session_state.feedback = ("error", f"오답입니다. 정답은 **{current['meaning']}** 입니다. (내일 다시 복습)")
 
-    if st.button("다음 문제 ➡️", type="primary", use_container_width=True):
-        st.session_state.queue.pop(0)
-        st.session_state.answered = False
-        st.session_state.options = []
-        st.session_state.audio_bytes = None
+    current["level"] = new_level
+    current["wrong_count"] = new_wrong
+    current["next_review"] = next_rev
+
+    try:
+        save_progress(selected_sheet, current)
+    except Exception as e:
+        st.warning(f"결과는 화면에 반영되었지만 시트 저장 중 오류가 발생했습니다: {e}")
+
+if st.session_state.feedback:
+    fb_type, fb_msg = st.session_state.feedback
+    if fb_type == "success":
+        st.success(fb_msg)
+    else:
+        st.error(fb_msg)
+
+with col2:
+    if st.button("다음 문제 ➡️", disabled=not st.session_state.submitted, key=f"next_{option_key}"):
+        st.session_state.q_idx += 1
+        st.session_state.submitted = False
+        st.session_state.feedback = None
         st.rerun()
