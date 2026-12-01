@@ -37,14 +37,14 @@ def load_words(sheet_name: str) -> list[dict]:
         for idx, item in enumerate(rows, start=2):
             word = str(item.get("word", "")).strip()
             meaning = str(item.get("meaning", "")).strip()
-            sentence = str(item.get("sentence", "")).strip()
+            example = str(item.get("example") or item.get("sentence") or "").strip()
             if not word or not meaning:
                 continue
             records.append({
                 "row_index": int(item.get("row_index") or idx),
                 "word": word,
                 "meaning": meaning,
-                "sentence": sentence,
+                "example": example,
                 "level": int(item.get("level") or 0),
                 "next_review": str(item.get("next_review") or "").strip()[:10],
                 "wrong_count": int(item.get("wrong_count") or 0),
@@ -57,11 +57,13 @@ def load_words(sheet_name: str) -> list[dict]:
 
     headers = [str(h).strip() for h in rows[0]]
     col_idx = {h: i + 1 for i, h in enumerate(headers)}
+    ex_col = "example" if "example" in headers else ("sentence" if "sentence" in headers else None)
+
     records = []
     for row_num, r in enumerate(rows[1:], start=2):
         word = str(r[headers.index("word")] if "word" in headers and len(r) > headers.index("word") else "").strip()
         meaning = str(r[headers.index("meaning")] if "meaning" in headers and len(r) > headers.index("meaning") else "").strip()
-        sentence = str(r[headers.index("sentence")] if "sentence" in headers and len(r) > headers.index("sentence") else "").strip()
+        example = str(r[headers.index(ex_col)] if ex_col and len(r) > headers.index(ex_col) else "").strip()
         if not word or not meaning:
             continue
 
@@ -81,12 +83,12 @@ def load_words(sheet_name: str) -> list[dict]:
 
         records.append({
             "row_index": row_num,
-            "col_level": col_idx.get("level", 3),
-            "col_next_review": col_idx.get("next_review", 4),
-            "col_wrong_count": col_idx.get("wrong_count", 5),
+            "col_level": col_idx.get("level", 4),
+            "col_next_review": col_idx.get("next_review", 5),
+            "col_wrong_count": col_idx.get("wrong_count", 6),
             "word": word,
             "meaning": meaning,
-            "sentence": sentence,
+            "example": example,
             "level": level,
             "next_review": str(nr_raw).strip()[:10],
             "wrong_count": wrong_count,
@@ -98,9 +100,9 @@ def save_progress(sheet_name: str, record: dict) -> None:
     payload = {
         "sheet": sheet_name,
         "row_index": record["row_index"],
-        "col_level": record.get("col_level", 3),
-        "col_next_review": record.get("col_next_review", 4),
-        "col_wrong_count": record.get("col_wrong_count", 5),
+        "col_level": record.get("col_level", 4),
+        "col_next_review": record.get("col_next_review", 5),
+        "col_wrong_count": record.get("col_wrong_count", 6),
         "level": record["level"],
         "next_review": record["next_review"],
         "wrong_count": record["wrong_count"],
@@ -172,11 +174,11 @@ with audio_col1:
     if st.button("🔊 단어 발음", key=f"tts_word_{selected_sheet}_{q_idx}_{current['word']}"):
         st.audio(text_to_mp3(current["word"], lang="en"), format="audio/mp3")
 
-if current.get("sentence"):
-    st.info(f"💬 {current['sentence']}")
+if current.get("example"):
+    st.info(f"💬 {current['example']}")
     with audio_col2:
-        if st.button("🔊 문장 듣기", key=f"tts_sent_{selected_sheet}_{q_idx}_{current['word']}"):
-            st.audio(text_to_mp3(current["sentence"], lang="en"), format="audio/mp3")
+        if st.button("🔊 문장 듣기", key=f"tts_ex_{selected_sheet}_{q_idx}_{current['word']}"):
+            st.audio(text_to_mp3(current["example"], lang="en"), format="audio/mp3")
 
 option_key = f"{selected_sheet}_{q_idx}_{current['word']}"
 if st.session_state.get("option_key") != option_key:
