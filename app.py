@@ -31,24 +31,27 @@ def load_words(sheet_name: str) -> list[dict]:
     if not rows:
         return []
 
-    # Apps Script가 2차원 배열 또는 객체 리스트로 반환하는 경우 모두 대응
+    # Apps Script가 객체 리스트로 반환하는 경우
     if isinstance(rows[0], dict):
         records = []
         for idx, item in enumerate(rows, start=2):
             word = str(item.get("word", "")).strip()
             meaning = str(item.get("meaning", "")).strip()
+            sentence = str(item.get("sentence", "")).strip()
             if not word or not meaning:
                 continue
             records.append({
                 "row_index": int(item.get("row_index") or idx),
                 "word": word,
                 "meaning": meaning,
+                "sentence": sentence,
                 "level": int(item.get("level") or 0),
                 "next_review": str(item.get("next_review") or "").strip()[:10],
                 "wrong_count": int(item.get("wrong_count") or 0),
             })
         return records
 
+    # Apps Script가 2차원 배열로 반환하는 경우
     if len(rows) < 2:
         return []
 
@@ -58,6 +61,7 @@ def load_words(sheet_name: str) -> list[dict]:
     for row_num, r in enumerate(rows[1:], start=2):
         word = str(r[headers.index("word")] if "word" in headers and len(r) > headers.index("word") else "").strip()
         meaning = str(r[headers.index("meaning")] if "meaning" in headers and len(r) > headers.index("meaning") else "").strip()
+        sentence = str(r[headers.index("sentence")] if "sentence" in headers and len(r) > headers.index("sentence") else "").strip()
         if not word or not meaning:
             continue
 
@@ -82,6 +86,7 @@ def load_words(sheet_name: str) -> list[dict]:
             "col_wrong_count": col_idx.get("wrong_count", 5),
             "word": word,
             "meaning": meaning,
+            "sentence": sentence,
             "level": level,
             "next_review": str(nr_raw).strip()[:10],
             "wrong_count": wrong_count,
@@ -161,9 +166,17 @@ current = queue[q_idx]
 st.progress(q_idx / len(queue), text=f"{selected_label} 진행률: {q_idx + 1} / {len(queue)}")
 
 st.markdown(f"### **{current['word']}**")
-if st.button("🔊 발음 듣기", key=f"tts_{selected_sheet}_{q_idx}_{current['word']}"):
-    audio_bytes = text_to_mp3(current["word"], lang="en")
-    st.audio(audio_bytes, format="audio/mp3")
+
+audio_col1, audio_col2 = st.columns([1, 1])
+with audio_col1:
+    if st.button("🔊 단어 발음", key=f"tts_word_{selected_sheet}_{q_idx}_{current['word']}"):
+        st.audio(text_to_mp3(current["word"], lang="en"), format="audio/mp3")
+
+if current.get("sentence"):
+    st.info(f"💬 {current['sentence']}")
+    with audio_col2:
+        if st.button("🔊 문장 듣기", key=f"tts_sent_{selected_sheet}_{q_idx}_{current['word']}"):
+            st.audio(text_to_mp3(current["sentence"], lang="en"), format="audio/mp3")
 
 option_key = f"{selected_sheet}_{q_idx}_{current['word']}"
 if st.session_state.get("option_key") != option_key:
